@@ -1,15 +1,3 @@
-import {
-  VALID_STATUS_TRANSITIONS,
-  computeAdminDashboard,
-  computeOfficerDashboard,
-  computeStudentDashboard,
-  getState,
-  hydrateApplication,
-  hydrateOpportunity,
-  mockAnalyzeJD,
-  resetDemoState,
-  setState,
-} from "@/lib/demo-store";
 import type {
   AdminDashboardStats,
   Application,
@@ -32,7 +20,9 @@ import type {
   RegisterFormValues,
 } from "@/validation/schemas";
 
-const delay = (ms = 180) => new Promise((res) => setTimeout(res, ms));
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000/api/v1";
+const TOKEN_KEY = "placementhub_access_token";
 
 export class ApiError extends Error {
   status: number;
@@ -42,74 +32,130 @@ export class ApiError extends Error {
   }
 }
 
+function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(TOKEN_KEY);
+}
+
+function setToken(token: string | null) {
+  if (typeof window === "undefined") return;
+  if (token) {
+    window.localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    window.localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const token = getToken();
+  const headers = new Headers(options.headers);
+  if (!headers.has("Content-Type") && options.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      credentials: "include",
+    });
+  } catch {
+    throw new ApiError(
+      "Cannot reach the backend API. Ensure FastAPI is running on port 8000.",
+      503
+    );
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail =
+      typeof data?.detail === "string"
+        ? data.detail
+        : Array.isArray(data?.detail)
+        ? data.detail.map((d: { msg?: string }) => d.msg).join(", ")
+        : "Request failed.";
+    throw new ApiError(detail, res.status);
+  }
+  return data as T;
+}
+
+const DEMO_CREDENTIALS: Record<string, { email: string; password: string }> = {
+  "u-student-1": {
+    email: "aarav.sharma@placementhub.edu",
+    password: "Student@1234",
+  },
+  "u-officer-1": {
+    email: "officer@placementhub.edu",
+    password: "Officer@1234",
+  },
+  "u-admin-1": {
+    email: "admin@placementhub.edu",
+    password: "Admin@1234",
+  },
+};
+
 export const authService = {
   async login(values: LoginFormValues): Promise<User> {
-    await delay();
-    const state = getState();
-    const user = state.users.find(
-      (u) => u.email.toLowerCase() === values.email.toLowerCase()
+    const res = await apiFetch<{ access_token: string; user: User }>(
+      "/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify(values),
+      }
     );
-    if (!user) {
-      throw new ApiError("Invalid email or password.", 401);
-    }
-    if (!user.is_active) {
-      throw new ApiError("Your account has been deactivated. Contact Admin.", 403);
-    }
-    // Demo password check: accept any password >= 6 chars for seeded demo accounts,
-    // or match specific seeded demo passwords cleanly.
-    setState((prev) => ({ ...prev, currentUserId: user.id }));
-    return user;
+    setToken(res.access_token);
+    return res.user;
   },
 
   async register(values: RegisterFormValues): Promise<User> {
-    await delay();
-    const state = getState();
-    const exists = state.users.some(
-      (u) => u.email.toLowerCase() === values.email.toLowerCase()
-    );
-    if (exists) {
-      throw new ApiError("An account with this email already exists.", 409);
-    }
-    const nowIso = new Date().toISOString();
-    const newUser: User = {
-      id: `u-student-${Date.now()}`,
-      full_name: values.full_name,
-      email: values.email,
-      role: "STUDENT",
-      department: values.department,
-      graduation_year: values.graduation_year,
-      cgpa: values.cgpa,
-      is_active: true,
-      created_at: nowIso,
-      updated_at: nowIso,
-    };
-    setState((prev) => ({
-      ...prev,
-      users: [...prev.users, newUser],
-      currentUserId: newUser.id,
-    }));
-    return newUser;
+    await apiFetch<User>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        full_name: values.full_name,
+        email: values.email,
+        password: values.password,
+        department: values.department,
+        graduation_year: values.graduation_year,
+        cgpa: values.cgpa,
+      }),
+    });
+    return this.login({ email: values.email, password: values.password });
   },
 
   async logout(): Promise<void> {
-    await delay(100);
-    setState((prev) => ({ ...prev, currentUserId: null }));
+    try {
+      await apiFetch("/auth/logout", { method: "POST" });
+    } finally {
+      setToken(null);
+    }
   },
 
   async me(): Promise<User | null> {
-    await delay(80);
-    const state = getState();
-    if (!state.currentUserId) return null;
-    return state.users.find((u) => u.id === state.currentUserId) ?? null;
+    const token = getToken();
+    if (!token) return null;
+    try {
+      return await apiFetch<User>("/auth/me");
+    } catch {
+      setToken(null);
+      return null;
+    }
   },
 
   async switchDemoUser(userId: string): Promise<User> {
-    await delay(100);
-    const state = getState();
-    const user = state.users.find((u) => u.id === userId);
-    if (!user) throw new ApiError("Demo user not found", 404);
-    setState((prev) => ({ ...prev, currentUserId: user.id }));
-    return user;
+    const creds = DEMO_CREDENTIALS[userId];
+    if (!creds) throw new ApiError("Demo user not found.", 404);
+    return this.login(creds);
   },
 };
 
@@ -122,61 +168,28 @@ export const opportunityService = {
     activeOnly?: boolean;
     sortBy?: "deadline" | "newest" | "cgpa";
   }): Promise<Opportunity[]> {
-    await delay();
-    const state = getState();
-    let list = state.opportunities.map((o) => hydrateOpportunity(o, state));
-
-    if (params?.activeOnly) {
-      list = list.filter((o) => o.is_active);
-    }
-    if (params?.search) {
-      const q = params.search.toLowerCase();
-      list = list.filter(
-        (o) =>
-          o.title.toLowerCase().includes(q) ||
-          (o.company?.name.toLowerCase().includes(q) ?? false) ||
-          o.required_skills.some((s) => s.toLowerCase().includes(q)) ||
-          (o.location?.toLowerCase().includes(q) ?? false)
-      );
-    }
-    if (params?.work_mode && params.work_mode !== "ALL") {
-      list = list.filter((o) => o.work_mode === params.work_mode);
-    }
-    if (params?.job_type && params.job_type !== "ALL") {
-      list = list.filter((o) => o.job_type === params.job_type);
-    }
-    if (params?.category && params.category !== "ALL") {
-      list = list.filter((o) => o.category === params.category);
-    }
-
-    if (params?.sortBy === "deadline") {
-      list.sort(
-        (a, b) =>
-          new Date(a.application_deadline).getTime() -
-          new Date(b.application_deadline).getTime()
-      );
-    } else if (params?.sortBy === "cgpa") {
-      list.sort((a, b) => (a.minimum_cgpa ?? 0) - (b.minimum_cgpa ?? 0));
-    } else {
-      list.sort(
-        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-      );
-    }
-
-    return list;
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.work_mode && params.work_mode !== "ALL")
+      qs.set("work_mode", params.work_mode);
+    if (params?.job_type && params.job_type !== "ALL")
+      qs.set("job_type", params.job_type);
+    if (params?.category && params.category !== "ALL")
+      qs.set("category", params.category);
+    if (params?.activeOnly) qs.set("active_only", "true");
+    if (params?.sortBy) qs.set("sort_by", params.sortBy);
+    const query = qs.toString();
+    return apiFetch<Opportunity[]>(
+      `/opportunities${query ? `?${query}` : ""}`
+    );
   },
 
   async getById(id: string): Promise<Opportunity> {
-    await delay();
-    const state = getState();
-    const opp = state.opportunities.find((o) => o.id === id);
-    if (!opp) throw new ApiError("Opportunity not found.", 404);
-    return hydrateOpportunity(opp, state);
+    return apiFetch<Opportunity>(`/opportunities/${id}`);
   },
 
   async listCompanies(): Promise<Company[]> {
-    await delay(100);
-    return getState().companies;
+    return apiFetch<Company[]>("/companies");
   },
 
   async createCompany(payload: {
@@ -185,168 +198,83 @@ export const opportunityService = {
     website?: string;
     description?: string;
   }): Promise<Company> {
-    await delay();
-    const state = getState();
-    const exists = state.companies.some(
-      (c) => c.name.toLowerCase() === payload.name.trim().toLowerCase()
-    );
-    if (exists) {
-      throw new ApiError("A company with this name already exists.", 409);
-    }
-    const created: Company = {
-      id: `c-${Date.now()}`,
-      name: payload.name.trim(),
-      industry: payload.industry?.trim() || null,
-      website: payload.website?.trim() || null,
-      description: payload.description?.trim() || null,
-      created_at: new Date().toISOString(),
-    };
-    setState((prev) => ({
-      ...prev,
-      companies: [created, ...prev.companies],
-    }));
-    return created;
+    return apiFetch<Company>("/companies", {
+      method: "POST",
+      body: JSON.stringify({
+        name: payload.name,
+        industry: payload.industry || null,
+        website: payload.website || null,
+        description: payload.description || null,
+      }),
+    });
   },
 
-  async create(values: OpportunityFormValues, creatorId: string): Promise<Opportunity> {
-    await delay();
-    const nowIso = new Date().toISOString();
+  async create(
+    values: OpportunityFormValues,
+    _creatorId: string
+  ): Promise<Opportunity> {
+    void _creatorId;
     const skills = values.required_skills
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const created: Opportunity = {
-      id: `opp-${Date.now()}`,
-      company_id: values.company_id,
-      created_by: creatorId,
-      title: values.title,
-      category: values.category,
-      job_type: values.job_type,
-      package_label: values.package_label || null,
-      description: values.description,
-      location: values.location,
-      work_mode: values.work_mode,
-      required_skills: skills,
-      eligibility_criteria: values.eligibility_criteria,
-      minimum_cgpa: values.minimum_cgpa ?? null,
-      application_deadline: new Date(values.application_deadline).toISOString(),
-      is_active: values.is_active,
-      created_at: nowIso,
-      updated_at: nowIso,
-    };
-    const next = setState((prev) => ({
-      ...prev,
-      opportunities: [created, ...prev.opportunities],
-    }));
-    return hydrateOpportunity(created, next);
+    return apiFetch<Opportunity>("/opportunities", {
+      method: "POST",
+      body: JSON.stringify({
+        company_id: values.company_id,
+        title: values.title,
+        category: values.category,
+        job_type: values.job_type,
+        package_label: values.package_label || null,
+        description: values.description,
+        location: values.location,
+        work_mode: values.work_mode,
+        required_skills: skills,
+        eligibility_criteria: values.eligibility_criteria,
+        minimum_cgpa: values.minimum_cgpa ?? null,
+        application_deadline: new Date(
+          values.application_deadline
+        ).toISOString(),
+        is_active: values.is_active,
+      }),
+    });
   },
 
   async update(
     id: string,
     patch: Partial<OpportunityFormValues> & { is_active?: boolean }
   ): Promise<Opportunity> {
-    await delay();
-    let updatedOpp: Opportunity | null = null;
-    const next = setState((prev) => ({
-      ...prev,
-      opportunities: prev.opportunities.map((o) => {
-        if (o.id !== id) return o;
-        updatedOpp = {
-          ...o,
-          ...patch,
-          required_skills:
-            typeof patch.required_skills === "string"
-              ? patch.required_skills
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              : o.required_skills,
-          application_deadline: patch.application_deadline
-            ? new Date(patch.application_deadline).toISOString()
-            : o.application_deadline,
-          updated_at: new Date().toISOString(),
-        };
-        return updatedOpp;
-      }),
-    }));
-    if (!updatedOpp) throw new ApiError("Opportunity not found.", 404);
-    return hydrateOpportunity(updatedOpp, next);
+    const body: Record<string, unknown> = { ...patch };
+    if (typeof patch.required_skills === "string") {
+      body.required_skills = patch.required_skills
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    if (patch.application_deadline) {
+      body.application_deadline = new Date(
+        patch.application_deadline
+      ).toISOString();
+    }
+    return apiFetch<Opportunity>(`/opportunities/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
   },
 };
 
 export const applicationService = {
-  async apply(opportunityId: string, student: User): Promise<Application> {
-    await delay();
-    if (student.role !== "STUDENT") {
-      throw new ApiError("Only students can apply for opportunities.", 403);
-    }
-    const state = getState();
-    const opp = state.opportunities.find((o) => o.id === opportunityId);
-    if (!opp) throw new ApiError("Opportunity not found.", 404);
-    if (!opp.is_active) {
-      throw new ApiError("This opportunity is no longer active.", 400);
-    }
-    if (new Date(opp.application_deadline).getTime() <= Date.now()) {
-      throw new ApiError("The application deadline has passed.", 400);
-    }
-    if (
-      opp.minimum_cgpa !== null &&
-      opp.minimum_cgpa !== undefined &&
-      (student.cgpa ?? 0) < opp.minimum_cgpa
-    ) {
-      throw new ApiError(
-        `Minimum CGPA of ${opp.minimum_cgpa.toFixed(1)} is required (your CGPA: ${(
-          student.cgpa ?? 0
-        ).toFixed(2)}).`,
-        400
-      );
-    }
-    const duplicate = state.applications.some(
-      (a) => a.student_id === student.id && a.opportunity_id === opportunityId
-    );
-    if (duplicate) {
-      throw new ApiError("You have already applied for this opportunity.", 409);
-    }
-
-    const nowIso = new Date().toISOString();
-    const appId = `app-${Date.now()}`;
-    const newApp: Application = {
-      id: appId,
-      student_id: student.id,
-      opportunity_id: opportunityId,
-      status: "APPLIED",
-      applied_at: nowIso,
-      updated_at: nowIso,
-      status_history: [
-        {
-          id: `hist-${Date.now()}`,
-          application_id: appId,
-          previous_status: null,
-          new_status: "APPLIED",
-          changed_by: student.id,
-          changed_by_name: student.full_name,
-          remarks: "Application submitted.",
-          created_at: nowIso,
-        },
-      ],
-      interviews: [],
-    };
-    const next = setState((prev) => ({
-      ...prev,
-      applications: [newApp, ...prev.applications],
-    }));
-    return hydrateApplication(newApp, next);
+  async apply(opportunityId: string, _student: User): Promise<Application> {
+    void _student;
+    return apiFetch<Application>("/applications", {
+      method: "POST",
+      body: JSON.stringify({ opportunity_id: opportunityId }),
+    });
   },
 
-  async listMine(studentId: string): Promise<Application[]> {
-    await delay();
-    const state = getState();
-    return state.applications
-      .filter((a) => a.student_id === studentId)
-      .map((a) => hydrateApplication(a, state))
-      .sort(
-        (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
-      );
+  async listMine(_studentId: string): Promise<Application[]> {
+    void _studentId;
+    return apiFetch<Application[]>("/applications/me");
   },
 
   async listAll(filters?: {
@@ -354,190 +282,103 @@ export const applicationService = {
     companyId?: string;
     status?: string;
   }): Promise<Application[]> {
-    await delay();
-    const state = getState();
-    let list = state.applications.map((a) => hydrateApplication(a, state));
-    if (filters?.opportunityId && filters.opportunityId !== "ALL") {
-      list = list.filter((a) => a.opportunity_id === filters.opportunityId);
-    }
-    if (filters?.companyId && filters.companyId !== "ALL") {
-      list = list.filter((a) => a.opportunity?.company_id === filters.companyId);
-    }
-    if (filters?.status && filters.status !== "ALL") {
-      list = list.filter((a) => a.status === filters.status);
-    }
-    return list.sort(
-      (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
-    );
+    const qs = new URLSearchParams();
+    if (filters?.companyId && filters.companyId !== "ALL")
+      qs.set("company_id", filters.companyId);
+    if (filters?.opportunityId && filters.opportunityId !== "ALL")
+      qs.set("opportunity_id", filters.opportunityId);
+    if (filters?.status && filters.status !== "ALL")
+      qs.set("status_filter", filters.status);
+    const query = qs.toString();
+    return apiFetch<Application[]>(`/applications${query ? `?${query}` : ""}`);
   },
 
   async updateStatus(
     applicationId: string,
     newStatus: ApplicationStatus,
-    actor: User,
+    _actor: User,
     remarks?: string
   ): Promise<Application> {
-    await delay();
-    if (!["PLACEMENT_OFFICER", "ADMIN"].includes(actor.role)) {
-      throw new ApiError("Permission denied.", 403);
-    }
-    const state = getState();
-    const existing = state.applications.find((a) => a.id === applicationId);
-    if (!existing) throw new ApiError("Application not found.", 404);
-
-    const allowed = VALID_STATUS_TRANSITIONS[existing.status];
-    if (!allowed.includes(newStatus)) {
-      throw new ApiError(
-        `Invalid status transition from ${existing.status} to ${newStatus}.`,
-        400
-      );
-    }
-
-    const nowIso = new Date().toISOString();
-    let updated: Application | null = null;
-    const next = setState((prev) => ({
-      ...prev,
-      applications: prev.applications.map((a) => {
-        if (a.id !== applicationId) return a;
-        updated = {
-          ...a,
-          status: newStatus,
-          updated_at: nowIso,
-          status_history: [
-            ...a.status_history,
-            {
-              id: `hist-${Date.now()}`,
-              application_id: a.id,
-              previous_status: a.status,
-              new_status: newStatus,
-              changed_by: actor.id,
-              changed_by_name: actor.full_name,
-              remarks: remarks || null,
-              created_at: nowIso,
-            },
-          ],
-        };
-        return updated;
+    void _actor;
+    return apiFetch<Application>(`/applications/${applicationId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        new_status: newStatus,
+        remarks: remarks || null,
       }),
-    }));
-    return hydrateApplication(updated!, next);
+    });
   },
 
   async addInterview(
     applicationId: string,
     values: InterviewEventFormValues,
-    actor: User
-  ): Promise<Application> {
-    await delay();
-    if (!["PLACEMENT_OFFICER", "ADMIN"].includes(actor.role)) {
-      throw new ApiError("Permission denied.", 403);
-    }
-    const nowIso = new Date().toISOString();
-    const newEvent: InterviewEvent = {
-      id: `int-${Date.now()}`,
-      application_id: applicationId,
-      round_name: values.round_name,
-      scheduled_at: new Date(values.scheduled_at).toISOString(),
-      mode: values.mode,
-      meeting_details: values.meeting_details,
-      remarks: values.remarks || null,
-      created_at: nowIso,
-    };
-
-    let updated: Application | null = null;
-    const next = setState((prev) => ({
-      ...prev,
-      applications: prev.applications.map((a) => {
-        if (a.id !== applicationId) return a;
-        updated = {
-          ...a,
-          updated_at: nowIso,
-          interviews: [...a.interviews, newEvent],
-        };
-        return updated;
-      }),
-    }));
-    if (!updated) throw new ApiError("Application not found.", 404);
-    return hydrateApplication(updated, next);
+    _actor: User
+  ): Promise<InterviewEvent> {
+    void _actor;
+    return apiFetch<InterviewEvent>(
+      `/applications/${applicationId}/interviews`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          round_name: values.round_name,
+          scheduled_at: new Date(values.scheduled_at).toISOString(),
+          mode: values.mode,
+          meeting_details: values.meeting_details || null,
+          remarks: values.remarks || null,
+        }),
+      }
+    );
   },
 };
 
 export const dashboardService = {
-  async student(userId: string): Promise<StudentDashboardStats> {
-    await delay();
-    return computeStudentDashboard(userId);
+  async student(_userId: string): Promise<StudentDashboardStats> {
+    void _userId;
+    return apiFetch<StudentDashboardStats>("/dashboard/student");
   },
   async officer(): Promise<OfficerDashboardStats> {
-    await delay();
-    return computeOfficerDashboard();
+    return apiFetch<OfficerDashboardStats>("/dashboard/officer");
   },
   async admin(): Promise<AdminDashboardStats> {
-    await delay();
-    return computeAdminDashboard();
+    return apiFetch<AdminDashboardStats>("/dashboard/admin");
   },
 };
 
 export const adminService = {
   async listUsers(search?: string): Promise<User[]> {
-    await delay();
-    const state = getState();
-    let users = [...state.users];
-    if (search) {
-      const q = search.toLowerCase();
-      users = users.filter(
-        (u) =>
-          u.full_name.toLowerCase().includes(q) ||
-          u.email.toLowerCase().includes(q) ||
-          (u.department?.toLowerCase().includes(q) ?? false)
-      );
-    }
-    return users;
+    const qs = new URLSearchParams();
+    if (search) qs.set("search", search);
+    const query = qs.toString();
+    return apiFetch<User[]>(`/admin/users${query ? `?${query}` : ""}`);
   },
 
   async updateUser(
     userId: string,
     patch: { role?: UserRole; is_active?: boolean }
   ): Promise<User> {
-    await delay();
-    let updated: User | null = null;
-    setState((prev) => ({
-      ...prev,
-      users: prev.users.map((u) => {
-        if (u.id !== userId) return u;
-        updated = {
-          ...u,
-          ...patch,
-          updated_at: new Date().toISOString(),
-        };
-        return updated;
-      }),
-    }));
-    if (!updated) throw new ApiError("User not found.", 404);
-    return updated;
+    return apiFetch<User>(`/admin/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
   },
 
   resetDemo(): void {
-    resetDemoState();
+    // Connected to live PostgreSQL database
   },
 };
 
 export const aiService = {
   async analyzeJD(rawText: string): Promise<JDAnalysisResult> {
-    await delay(450);
-    if (rawText.trim().length < 20) {
-      throw new ApiError("Please provide at least 20 characters of job description text.", 422);
-    }
-    return mockAnalyzeJD(rawText);
+    return apiFetch<JDAnalysisResult>("/ai/analyze-jd", {
+      method: "POST",
+      body: JSON.stringify({ text: rawText }),
+    });
   },
 };
 
 export const outreachService = {
   async list(): Promise<CompanyOutreach[]> {
-    await delay(120);
-    return [...getState().outreaches].sort(
-      (a, b) =>
-        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-    );
+    return apiFetch<CompanyOutreach[]>("/outreach");
   },
 
   async send(payload: {
@@ -548,34 +389,15 @@ export const outreachService = {
     message: string;
     actor: User;
   }): Promise<CompanyOutreach> {
-    await delay();
-    if (!["PLACEMENT_OFFICER", "ADMIN"].includes(payload.actor.role)) {
-      throw new ApiError("Permission denied.", 403);
-    }
-    const state = getState();
-    const company = state.companies.find((c) => c.id === payload.company_id);
-    if (!company) throw new ApiError("Company not found.", 404);
-    if (!payload.subject.trim() || payload.message.trim().length < 10) {
-      throw new ApiError(
-        "Please provide a subject and a message (min 10 characters).",
-        422
-      );
-    }
-    const created: CompanyOutreach = {
-      id: `out-${Date.now()}`,
-      company_id: company.id,
-      company_name: company.name,
-      contact_email: payload.contact_email.trim(),
-      channel: payload.channel,
-      subject: payload.subject.trim(),
-      message: payload.message.trim(),
-      sent_by: payload.actor.full_name,
-      created_at: new Date().toISOString(),
-    };
-    setState((prev) => ({
-      ...prev,
-      outreaches: [created, ...prev.outreaches],
-    }));
-    return created;
+    return apiFetch<CompanyOutreach>("/outreach", {
+      method: "POST",
+      body: JSON.stringify({
+        company_id: payload.company_id,
+        contact_email: payload.contact_email,
+        channel: payload.channel,
+        subject: payload.subject,
+        message: payload.message,
+      }),
+    });
   },
 };

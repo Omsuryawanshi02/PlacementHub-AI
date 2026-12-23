@@ -230,6 +230,34 @@ def update_application_status(
     return _hydrate_application(loaded)
 
 
+@router.get("/applications", response_model=list[ApplicationResponse])
+def list_all_applications(
+    company_id: uuid.UUID | None = Query(default=None),
+    opportunity_id: uuid.UUID | None = Query(default=None),
+    status_filter: ApplicationStatus | None = Query(default=None),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles(UserRole.PLACEMENT_OFFICER, UserRole.ADMIN)),
+):
+    stmt = select(Application).options(
+        joinedload(Application.student),
+        joinedload(Application.opportunity).joinedload(Opportunity.company),
+        joinedload(Application.status_history).joinedload(
+            ApplicationStatusHistory.actor
+        ),
+        joinedload(Application.interviews),
+    )
+    if opportunity_id:
+        stmt = stmt.where(Application.opportunity_id == opportunity_id)
+    if company_id:
+        stmt = stmt.join(Application.opportunity).where(
+            Opportunity.company_id == company_id
+        )
+    if status_filter:
+        stmt = stmt.where(Application.status == status_filter)
+    apps = db.scalars(stmt.order_by(Application.updated_at.desc())).unique().all()
+    return [_hydrate_application(a) for a in apps]
+
+
 @router.get(
     "/opportunities/{opportunity_id}/applications",
     response_model=list[ApplicationResponse],

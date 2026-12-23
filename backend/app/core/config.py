@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     COOKIE_NAME: str = "placementhub_token"
     COOKIE_SECURE: bool = False
 
-    CORS_ORIGINS: str = "http://localhost:3000"
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     AI_PROVIDER_API_KEY: str = ""
     AI_MODEL: str = "gemini-2.5-flash"
