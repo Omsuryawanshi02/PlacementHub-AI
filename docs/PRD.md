@@ -68,7 +68,8 @@
 | **5. Officer Dashboard** | `/officer/dashboard` | `PLACEMENT_OFFICER` | Live DB metrics: total opportunities, total applications, active drives, shortlisted students, selected students, plus Recharts recruitment visualizations. |
 | **6. Opportunity Management** | `/officer/opportunities` | `PLACEMENT_OFFICER`, `ADMIN` | Create/edit opportunities, publish/deactivate drives, configure eligibility & minimum CGPA, set deadlines, view per-opportunity applicants, search/filter. |
 | **7. Application Management** | `/officer/applications` | `PLACEMENT_OFFICER`, `ADMIN` | View applicants, filter by company/opportunity/status, inspect student details, update status with remarks, schedule interviews/assessments, view status history. |
-| **8. Admin Management** | `/admin/users` | `ADMIN` | View & search registered users, assign/revoke roles, activate/deactivate accounts, view platform statistics. |
+| **8. Partner Companies & Outreach** | `/officer/outreach` | `PLACEMENT_OFFICER`, `ADMIN` | Search partner companies, add new partner companies, send recruiter outreach (Email / LinkedIn / Phone), and view the outreach log. |
+| **9. Admin Management** | `/admin/users` | `ADMIN` | View & search registered users, assign/revoke roles, activate/deactivate accounts, view platform statistics. |
 
 ---
 
@@ -151,19 +152,20 @@ Invalid transitions return `400 Bad Request` with a clear error message.
 - Synthetic demo data only—no real student PII or payment data.
 
 ### 8.2 Data Integrity & Performance
-- UUID primary keys across all 6 tables (`users`, `companies`, `opportunities`, `applications`, `application_status_history`, `interview_events`).
+- UUID primary keys across all 7 relational tables (`users`, `companies`, `company_outreaches`, `opportunities`, `applications`, `application_status_history`, `interview_events`).
 - Foreign-key constraints, unique constraints, and indexes on frequent filter/join columns.
 - Pagination, search, filtering, and sorting on list endpoints.
 - Timezone-aware timestamps (`TIMESTAMPTZ`).
 
 ---
 
-## 9. Technical Stack & Architecture
+## 9. Technical Stack & FastAPI-First Architecture
 
-- **Frontend:** Next.js (App Router) , TypeScript, Tailwind CSS, React Hook Form, Zod, Lucide React, Recharts.
-- **Backend:** Python 3.14, FastAPI, Pydantic v2, SQLAlchemy 2.x, Alembic, Pytest.
-- **Database:** PostgreSQL (Docker Compose locally or Neon/Supabase).
-- **API Style:** Versioned REST (`/api/v1`) with OpenAPI/Swagger (`/docs`).
+- **Frontend:** Next.js (App Router), React, TypeScript, Tailwind CSS, React Hook Form, Zod, Lucide React, Recharts. Communicates **100% with the FastAPI REST API** (`NEXT_PUBLIC_API_URL`) with zero client-side mock data.
+- **Backend:** Python 3.12, FastAPI (`/api/v1`), Pydantic v2, SQLAlchemy 2.x, Alembic (`0001_initial`), Argon2 (`pwdlib`), PyJWT, Pytest.
+- **Database:** PostgreSQL 16 (Docker Compose `db` service locally or Neon/Supabase).
+- **Containerization:** Multi-service Docker Compose (`db`, `backend`, `frontend`) with automatic Alembic migrations and idempotent seeding on backend startup.
+- **API Style:** Versioned REST (`/api/v1`) with OpenAPI/Swagger (`/docs`) and ReDoc (`/redoc`), covering `/auth/*`, `/opportunities/*`, `/companies/*`, `/outreach/*`, `/applications/*`, `/interviews/*`, `/dashboard/*`, `/admin/*`, and `/ai/analyze-jd`.
 
 ---
 

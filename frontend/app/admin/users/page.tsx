@@ -97,10 +97,9 @@ export default function AdminUsersPage() {
     }
   };
 
-  const handleResetDemo = async () => {
-    adminService.resetDemo();
-    showToast("Demo dataset reset to defaults.", "info");
+  const handleRefresh = async () => {
     await load();
+    showToast("User directory refreshed from FastAPI.", "info");
   };
 
   return (
@@ -156,11 +155,11 @@ export default function AdminUsersPage() {
           </div>
           <button
             type="button"
-            onClick={handleResetDemo}
+            onClick={handleRefresh}
             className="inline-flex items-center justify-center gap-1.5 rounded-full border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Reset Demo Data
+            Refresh Users
           </button>
         </div>
 

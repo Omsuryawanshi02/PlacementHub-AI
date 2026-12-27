@@ -13,7 +13,6 @@ import {
   ErrorState,
   LoadingSkeleton,
 } from "@/components/common/StateViews";
-import { VALID_STATUS_TRANSITIONS } from "@/lib/demo-store";
 import {
   ApiError,
   applicationService,
@@ -29,6 +28,7 @@ import type {
   Company,
   Opportunity,
 } from "@/types";
+import { VALID_STATUS_TRANSITIONS } from "@/types";
 
 export default function OfficerApplicationsPage() {
   const { user } = useAuth();

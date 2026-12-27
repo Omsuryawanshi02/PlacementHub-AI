@@ -8,6 +8,15 @@ export type ApplicationStatus =
   | "SELECTED"
   | "REJECTED";
 
+export const VALID_STATUS_TRANSITIONS: Record<ApplicationStatus, ApplicationStatus[]> = {
+  APPLIED: ["SHORTLISTED", "REJECTED"],
+  SHORTLISTED: ["ASSESSMENT", "INTERVIEW", "REJECTED"],
+  ASSESSMENT: ["INTERVIEW", "REJECTED"],
+  INTERVIEW: ["SELECTED", "REJECTED"],
+  SELECTED: [],
+  REJECTED: [],
+};
+
 export type WorkMode = "ONSITE" | "REMOTE" | "HYBRID";
 
 export type JobType = "FULL_TIME" | "INTERNSHIP" | "PPO";

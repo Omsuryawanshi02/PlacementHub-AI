@@ -361,10 +361,6 @@ export const adminService = {
       body: JSON.stringify(patch),
     });
   },
-
-  resetDemo(): void {
-    // Connected to live PostgreSQL database
-  },
 };
 
 export const aiService = {
